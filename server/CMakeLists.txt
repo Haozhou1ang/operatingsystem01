@@ -5,6 +5,9 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 include_directories(include)
+include_directories(../filesystem/include)
+
+add_subdirectory(../filesystem ${CMAKE_BINARY_DIR}/filesystem)
 
 add_executable(server
   main.cpp
@@ -14,4 +17,4 @@ add_executable(server
   src/net/net.cpp
 )
 
-target_link_libraries(server pthread)
+target_link_libraries(server reviewfs pthread)

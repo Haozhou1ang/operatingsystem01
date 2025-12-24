@@ -2,10 +2,10 @@
 #include "services/paper.h"
 #include "auth/auth.h"
 
-#include <filesystem>
-#include <fstream>
 #include <sstream>
 #include <algorithm>
+
+#include "storage/storage.h"
 
 using namespace std;
 static bool IsValidSimpleName(const std::string& s) {
@@ -44,24 +44,8 @@ static vector<string> SplitCSVLine(const string& line) {
   return out;
 }
 
-static bool WriteTextFileLocked(const string& path, const string& content) {
-  ofstream fout(path, ios::trunc);
-  if (!fout.is_open()) return false;
-  fout << content;
-  return true;
-}
-
-static bool ReadTextFileLocked(const string& path, string& out) {
-  ifstream fin(path);
-  if (!fin.is_open()) return false;
-  ostringstream oss;
-  oss << fin.rdbuf();
-  out = oss.str();
-  return true;
-}
-
-PaperService::PaperService(std::string root_dir, AuthManager* auth)
-  : root_(std::move(root_dir)), auth_(auth) {
+PaperService::PaperService(std::string root_dir, AuthManager* auth, Storage* storage)
+  : root_(std::move(root_dir)), auth_(auth), storage_(storage) {
   meta_path_ = root_ + "/meta.csv";
   papers_dir_ = root_ + "/papers";
 }
@@ -70,7 +54,9 @@ bool PaperService::Init() {
   // strict: all resources locked
   lock_guard<mutex> fs(g_fs_mu);
 
-  std::filesystem::create_directories(papers_dir_);
+  if (!storage_ || !storage_->Mkdirp(papers_dir_)) {
+    return false;
+  }
   (void)LoadMeta();   // meta.csv may not exist
   (void)SaveMeta();   // ensure file exists
   return true;
@@ -102,9 +88,10 @@ bool PaperService::LoadMeta() {
   lock_guard<mutex> lk(mu_);
   meta_.clear();
 
-  ifstream fin(meta_path_);
-  if (!fin.is_open()) return false;
+  std::string content;
+  if (!storage_ || !storage_->ReadTextFile(meta_path_, content)) return false;
 
+  std::istringstream fin(content);
   string line;
   while (getline(fin, line)) {
     line = Trim(line);
@@ -131,9 +118,8 @@ bool PaperService::LoadMeta() {
 bool PaperService::SaveMeta() {
   lock_guard<mutex> lk(mu_);
 
-  ofstream fout(meta_path_, ios::trunc);
-  if (!fout.is_open()) return false;
-
+  if (!storage_) return false;
+  std::ostringstream fout;
   for (auto& kv : meta_) {
     auto& m = kv.second;
     fout << m.paper_id << ","
@@ -142,7 +128,7 @@ bool PaperService::SaveMeta() {
          << JoinSemi(m.reviewers) << ","
          << m.current_version << "\n";
   }
-  return true;
+  return storage_->WriteTextFile(meta_path_, fout.str());
 }
 
 vector<string> PaperService::SplitSemi(const string& s) {
@@ -209,8 +195,7 @@ bool PaperService::PaperExistsLocked(const string& paper_id) {
 }
 
 bool PaperService::EnsurePaperDirsLocked(const string& paper_id) {
-  std::filesystem::create_directories(VersionsRoot(paper_id));
-  return true;
+  return storage_ && storage_->Mkdirp(VersionsRoot(paper_id));
 }
 
 bool PaperService::AllReviewsDoneLocked(const PaperMeta& m) {
@@ -221,7 +206,7 @@ bool PaperService::AllReviewsDoneLocked(const PaperMeta& m) {
 
   for (const auto& rv : m.reviewers) {
     string f = rdir + "/" + rv + ".txt";
-    if (!std::filesystem::exists(f)) return false;
+    if (!storage_ || !storage_->Exists(f)) return false;
   }
   return true;
 }
@@ -261,9 +246,9 @@ bool PaperService::Upload(const string& token, const string& paper_id, const str
   }
 
   EnsurePaperDirsLocked(paper_id);
-  std::filesystem::create_directories(VersionDir(paper_id, "v1"));
-  std::filesystem::create_directories(ReviewsDir(paper_id, "v1"));
-  if (!WriteTextFileLocked(PaperFile(paper_id, "v1"), content)) {
+  if (!storage_ || !storage_->Mkdirp(VersionDir(paper_id, "v1")) ||
+      !storage_->Mkdirp(ReviewsDir(paper_id, "v1")) ||
+      !storage_->WriteTextFile(PaperFile(paper_id, "v1"), content)) {
     err_code=500; err_msg="write_failed";
     return false;
   }
@@ -276,16 +261,7 @@ bool PaperService::Upload(const string& token, const string& paper_id, const str
   m.current_version = "v1";
   meta_[paper_id] = m;
 
-  ofstream fout(meta_path_, ios::trunc);
-  if (!fout.is_open()) { err_code=500; err_msg="meta_write_failed"; return false; }
-  for (auto& kv : meta_) {
-    auto& mm = kv.second;
-    fout << mm.paper_id << ","
-         << mm.author << ","
-         << StatusToString(mm.status) << ","
-         << JoinSemi(mm.reviewers) << ","
-         << mm.current_version << "\n";
-  }
+  if (!SaveMeta()) { err_code=500; err_msg="meta_write_failed"; return false; }
   return true;
 }
 
@@ -328,9 +304,9 @@ bool PaperService::Revise(const string& token, const string& paper_id, const str
   if (it->second.status == PaperStatus::SUBMITTED) {
     // overwrite current version
     const string v = it->second.current_version;
-    std::filesystem::create_directories(VersionDir(paper_id, v));
-    std::filesystem::create_directories(ReviewsDir(paper_id, v));
-    if (!WriteTextFileLocked(PaperFile(paper_id, v), content)) {
+    if (!storage_ || !storage_->Mkdirp(VersionDir(paper_id, v)) ||
+        !storage_->Mkdirp(ReviewsDir(paper_id, v)) ||
+        !storage_->WriteTextFile(PaperFile(paper_id, v), content)) {
       err_code=500; err_msg="write_failed"; return false;
     }
     return true;
@@ -350,23 +326,14 @@ bool PaperService::Revise(const string& token, const string& paper_id, const str
   it->second.reviewers.clear();
   it->second.status = PaperStatus::SUBMITTED;
 
-  std::filesystem::create_directories(VersionDir(paper_id, nv));
-  std::filesystem::create_directories(ReviewsDir(paper_id, nv));
-  if (!WriteTextFileLocked(PaperFile(paper_id, nv), content)) {
+  if (!storage_ || !storage_->Mkdirp(VersionDir(paper_id, nv)) ||
+      !storage_->Mkdirp(ReviewsDir(paper_id, nv)) ||
+      !storage_->WriteTextFile(PaperFile(paper_id, nv), content)) {
     err_code=500; err_msg="write_failed"; return false;
   }
 
   // persist meta
-  ofstream fout(meta_path_, ios::trunc);
-  if (!fout.is_open()) { err_code=500; err_msg="meta_write_failed"; return false; }
-  for (auto& kv : meta_) {
-    auto& mm = kv.second;
-    fout << mm.paper_id << ","
-         << mm.author << ","
-         << StatusToString(mm.status) << ","
-         << JoinSemi(mm.reviewers) << ","
-         << mm.current_version << "\n";
-  }
+  if (!SaveMeta()) { err_code=500; err_msg="meta_write_failed"; return false; }
   return true;
 }
 
@@ -427,25 +394,16 @@ bool PaperService::ReviewsGet(const string& token, const string& paper_id,
   if (m.author != s.username) { err_code=403; err_msg="not_your_paper"; return false; }
 
   string rdir = ReviewsDir(paper_id, m.current_version);
-  if (!std::filesystem::exists(rdir)) { out_body=""; return true; }
+  if (!storage_ || !storage_->Exists(rdir)) { out_body=""; return true; }
 
-  // NEW: stable order by filename
-  std::vector<std::filesystem::path> files;
-  for (auto& ent : std::filesystem::directory_iterator(rdir)) {
-    if (!ent.is_regular_file()) continue;
-    files.push_back(ent.path());
-  }
-  std::sort(files.begin(), files.end(),
-            [](const auto& a, const auto& b) {
-              return a.filename().string() < b.filename().string();
-            });
+  auto files = storage_->ListFiles(rdir);
+  std::sort(files.begin(), files.end());
 
   ostringstream oss;
-  for (const auto& p : files) {
-    string path = p.string();
-    string name = p.filename().string();
+  for (const auto& name : files) {
+    string path = rdir + "/" + name;
     string content;
-    if (ReadTextFileLocked(path, content)) {
+    if (storage_->ReadTextFile(path, content)) {
       oss << "----- " << name << " -----\n";
       oss << content;
       if (!content.empty() && content.back()!='\n') oss << "\n";
@@ -525,7 +483,7 @@ bool PaperService::Download(const string& token, const string& paper_id,
 
   string path = PaperFile(paper_id, m.current_version);
   string content;
-  if (!ReadTextFileLocked(path, content)) { err_code=500; err_msg="read_failed"; return false; }
+  if (!storage_ || !storage_->ReadTextFile(path, content)) { err_code=500; err_msg="read_failed"; return false; }
   out_body = content;
   return true;
 }
@@ -558,24 +516,17 @@ bool PaperService::ReviewsGive(const string& token, const string& paper_id, cons
   if (it->second.status != PaperStatus::UNDER_REVIEW) { err_code=400; err_msg="paper_not_under_review"; return false; }
 
   const string v = it->second.current_version;
-  std::filesystem::create_directories(ReviewsDir(paper_id, v));
+  if (!storage_ || !storage_->Mkdirp(ReviewsDir(paper_id, v))) {
+    err_code=500; err_msg="write_failed"; return false;
+  }
   string f = ReviewsDir(paper_id, v) + "/" + s.username + ".txt";
-  if (!WriteTextFileLocked(f, review_content)) { err_code=500; err_msg="write_failed"; return false; }
+  if (!storage_->WriteTextFile(f, review_content)) { err_code=500; err_msg="write_failed"; return false; }
 
   // If all done => FINISH_REVIEW
   if (AllReviewsDoneLocked(it->second)) {
     it->second.status = PaperStatus::FINISH_REVIEW;
 
-    ofstream fout(meta_path_, ios::trunc);
-    if (!fout.is_open()) { err_code=500; err_msg="meta_write_failed"; return false; }
-    for (auto& kv : meta_) {
-      auto& mm = kv.second;
-      fout << mm.paper_id << ","
-           << mm.author << ","
-           << StatusToString(mm.status) << ","
-           << JoinSemi(mm.reviewers) << ","
-           << mm.current_version << "\n";
-    }
+    if (!SaveMeta()) { err_code=500; err_msg="meta_write_failed"; return false; }
   }
   return true;
 }
@@ -603,7 +554,7 @@ bool PaperService::Tasks(const string& token,
 
     bool done = false;
     string f = ReviewsDir(m.paper_id, m.current_version) + "/" + s.username + ".txt";
-    done = std::filesystem::exists(f);
+    done = storage_ && storage_->Exists(f);
     oss << m.paper_id << " " << (done ? "DONE" : "PENDING") << "\n";
   }
   out_body = oss.str();
@@ -651,19 +602,12 @@ bool PaperService::Assign(const string& token, const string& paper_id, const str
   AddUnique(it->second.reviewers, reviewer_username);
 
   // ensure dir exists
-  std::filesystem::create_directories(ReviewsDir(paper_id, it->second.current_version));
+  if (!storage_ || !storage_->Mkdirp(ReviewsDir(paper_id, it->second.current_version))) {
+    err_code=500; err_msg="meta_write_failed"; return false;
+  }
 
   // persist meta
-  ofstream fout(meta_path_, ios::trunc);
-  if (!fout.is_open()) { err_code=500; err_msg="meta_write_failed"; return false; }
-  for (auto& kv : meta_) {
-    auto& mm = kv.second;
-    fout << mm.paper_id << ","
-         << mm.author << ","
-         << StatusToString(mm.status) << ","
-         << JoinSemi(mm.reviewers) << ","
-         << mm.current_version << "\n";
-  }
+  if (!SaveMeta()) { err_code=500; err_msg="meta_write_failed"; return false; }
   return true;
 }
 
@@ -695,16 +639,7 @@ bool PaperService::Decide(const string& token, const string& paper_id, const str
   it->second.status = (d=="ACCEPT" ? PaperStatus::ACCEPTED : PaperStatus::REJECTED);
 
   // persist meta
-  ofstream fout(meta_path_, ios::trunc);
-  if (!fout.is_open()) { err_code=500; err_msg="meta_write_failed"; return false; }
-  for (auto& kv : meta_) {
-    auto& mm = kv.second;
-    fout << mm.paper_id << ","
-         << mm.author << ","
-         << StatusToString(mm.status) << ","
-         << JoinSemi(mm.reviewers) << ","
-         << mm.current_version << "\n";
-  }
+  if (!SaveMeta()) { err_code=500; err_msg="meta_write_failed"; return false; }
   return true;
 }
 
@@ -732,15 +667,16 @@ bool PaperService::Reviews(const string& token, const string& paper_id,
   }
 
   string rdir = ReviewsDir(paper_id, m.current_version);
-  if (!std::filesystem::exists(rdir)) { out_body=""; return true; }
+  if (!storage_ || !storage_->Exists(rdir)) { out_body=""; return true; }
+
+  auto files = storage_->ListFiles(rdir);
+  std::sort(files.begin(), files.end());
 
   ostringstream oss;
-  for (auto& ent : std::filesystem::directory_iterator(rdir)) {
-    if (!ent.is_regular_file()) continue;
-    string path = ent.path().string();
-    string name = ent.path().filename().string();
+  for (const auto& name : files) {
+    string path = rdir + "/" + name;
     string content;
-    if (ReadTextFileLocked(path, content)) {
+    if (storage_->ReadTextFile(path, content)) {
       oss << "----- " << name << " -----\n";
       oss << content;
       if (!content.empty() && content.back()!='\n') oss << "\n";
@@ -817,7 +753,7 @@ bool PaperService::UserHasNoUnfinishedTasks(const string& username, const string
       // unfinished if UNDER_REVIEW and no review file
       if (m.status == PaperStatus::UNDER_REVIEW) {
         string f = ReviewsDir(m.paper_id, m.current_version) + "/" + username + ".txt";
-        if (!std::filesystem::exists(f)) {
+        if (!storage_ || !storage_->Exists(f)) {
           why = "reviewer_pending:" + m.paper_id;
           return false;
         }
