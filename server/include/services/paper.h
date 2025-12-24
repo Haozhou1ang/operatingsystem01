@@ -7,6 +7,7 @@
 #include <optional>
 
 class AuthManager;
+class Storage;
 
 // 全局文件锁：你要求“所有访问资源都要上锁” + 多线程每连接一线程
 extern std::mutex g_fs_mu;
@@ -29,7 +30,7 @@ struct PaperMeta {
 
 class PaperService {
 public:
-  PaperService(std::string root_dir, AuthManager* auth);
+  PaperService(std::string root_dir, AuthManager* auth, Storage* storage);
 
   bool Init(); // create folders if needed, load meta.csv to memory
 
@@ -85,6 +86,7 @@ private:
   std::string meta_path_;
   std::string papers_dir_;
   AuthManager* auth_;
+  Storage* storage_;
 
   std::mutex mu_; // protects in-memory meta cache
   std::unordered_map<std::string, PaperMeta> meta_; // paper_id -> meta
