@@ -1,0 +1,2 @@
+/usr/bin/ar qc libclient_lib.a CMakeFiles/client_lib.dir/src/cli/CliApp.cpp.o CMakeFiles/client_lib.dir/src/net/TcpTransport.cpp.o CMakeFiles/client_lib.dir/src/protocol/ClientProtocol.cpp.o CMakeFiles/client_lib.dir/src/session/SessionStore.cpp.o
+/usr/bin/ranlib libclient_lib.a

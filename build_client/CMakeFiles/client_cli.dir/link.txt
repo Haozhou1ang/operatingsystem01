@@ -1,0 +1,1 @@
+/usr/bin/c++ CMakeFiles/client_cli.dir/src/main.cpp.o -o client_cli  libclient_lib.a 

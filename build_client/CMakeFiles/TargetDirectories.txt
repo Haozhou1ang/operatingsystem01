@@ -1,0 +1,5 @@
+/home/ubuntu2204/operatingsys/build_client/CMakeFiles/client_lib.dir
+/home/ubuntu2204/operatingsys/build_client/CMakeFiles/client_cli.dir
+/home/ubuntu2204/operatingsys/build_client/CMakeFiles/test_client_smoke.dir
+/home/ubuntu2204/operatingsys/build_client/CMakeFiles/edit_cache.dir
+/home/ubuntu2204/operatingsys/build_client/CMakeFiles/rebuild_cache.dir

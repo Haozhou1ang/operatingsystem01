@@ -1,0 +1,3 @@
+/home/ubuntu2204/operatingsys/build_server/CMakeFiles/server.dir
+/home/ubuntu2204/operatingsys/build_server/CMakeFiles/edit_cache.dir
+/home/ubuntu2204/operatingsys/build_server/CMakeFiles/rebuild_cache.dir
