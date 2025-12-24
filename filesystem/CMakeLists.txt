@@ -19,29 +19,32 @@ set(FS_SOURCES
 add_library(reviewfs STATIC ${FS_SOURCES})
 
 # 工具
-add_executable(mkfs_tool src/mkfs_main.cpp)
+add_executable(mkfs_tool tools/mkfs_main.cpp)
 target_link_libraries(mkfs_tool reviewfs)
 
+add_executable(api_example tools/APIexample.cpp)
+target_link_libraries(api_example reviewfs)
+
 # 测试程序
-add_executable(test_diskimage src/test_diskimage.cpp)
+add_executable(test_diskimage test/test_diskimage.cpp)
 target_link_libraries(test_diskimage reviewfs)
 
-add_executable(test_allocator src/test_allocator.cpp)
+add_executable(test_allocator test/test_allocator.cpp)
 target_link_libraries(test_allocator reviewfs)
 
-add_executable(test_directory src/test_directory.cpp)
+add_executable(test_directory test/test_directory.cpp)
 target_link_libraries(test_directory reviewfs)
 
-add_executable(test_cache src/test_cache.cpp)
+add_executable(test_cache test/test_cache.cpp)
 target_link_libraries(test_cache reviewfs)
 
-add_executable(test_cache_integration src/test_cache_integration.cpp)
+add_executable(test_cache_integration test/test_cache_integration.cpp)
 target_link_libraries(test_cache_integration reviewfs)
 
-add_executable(test_snapshot src/test_snapshot.cpp)
+add_executable(test_snapshot test/test_snapshot.cpp)
 target_link_libraries(test_snapshot reviewfs)
 
-add_executable(test_fs src/test_fs.cpp)
+add_executable(test_fs test/test_fs.cpp)
 target_link_libraries(test_fs reviewfs)
 
 # 编译选项

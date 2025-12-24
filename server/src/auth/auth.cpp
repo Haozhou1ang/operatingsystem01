@@ -1,9 +1,9 @@
 //server/src/auth/auth.cpp
 #include "auth/auth.h"
-#include <fstream>
-#include <sstream>
 #include <random>
-#include <filesystem>
+#include <sstream>
+
+#include "storage/storage.h"
 
 using namespace std;
 
@@ -41,8 +41,8 @@ static string Trim(string s) {
   return s.substr(i);
 }
 
-AuthManager::AuthManager(std::string root_dir, int token_ttl_sec)
-  : root_(std::move(root_dir)), ttl_sec_(token_ttl_sec) {
+AuthManager::AuthManager(std::string root_dir, Storage* storage, int token_ttl_sec)
+  : root_(std::move(root_dir)), ttl_sec_(token_ttl_sec), storage_(storage) {
   users_path_ = root_ + "/users.csv";
   sessions_path_ = root_ + "/session.csv";
 }
@@ -65,7 +65,9 @@ string AuthManager::GenToken() {
 
 bool AuthManager::Init() {
   std::lock_guard<std::mutex> lk(mu_);
-  std::filesystem::create_directories(root_);
+  if (!storage_ || !storage_->Mkdirp(root_)) {
+    return false;
+  }
 
   bool uok = LoadUsers();
   bool sok = LoadSessions();
@@ -91,9 +93,10 @@ bool AuthManager::Init() {
 
 bool AuthManager::LoadUsers() {
   users_.clear();
-  ifstream fin(users_path_);
-  if (!fin.is_open()) return false;
+  std::string content;
+  if (!storage_ || !storage_->ReadTextFile(users_path_, content)) return false;
 
+  std::istringstream fin(content);
   string line;
   while (std::getline(fin, line)) {
     line = Trim(line);
@@ -110,9 +113,10 @@ bool AuthManager::LoadUsers() {
 bool AuthManager::LoadSessions() {
   sessions_.clear();
   user2token_.clear();
-  ifstream fin(sessions_path_);
-  if (!fin.is_open()) return false;
+  std::string content;
+  if (!storage_ || !storage_->ReadTextFile(sessions_path_, content)) return false;
 
+  std::istringstream fin(content);
   string line;
   while (std::getline(fin, line)) {
     line = Trim(line);
@@ -132,23 +136,23 @@ bool AuthManager::LoadSessions() {
 }
 
 bool AuthManager::SaveUsers() {
-  ofstream fout(users_path_, ios::trunc);
-  if (!fout.is_open()) return false;
+  if (!storage_) return false;
+  std::ostringstream fout;
   for (auto& kv : users_) {
     auto& u = kv.second;
     fout << u.username << "," << u.password << "," << u.role << "\n";
   }
-  return true;
+  return storage_->WriteTextFile(users_path_, fout.str());
 }
 
 bool AuthManager::SaveSessions() {
-  ofstream fout(sessions_path_, ios::trunc);
-  if (!fout.is_open()) return false;
+  if (!storage_) return false;
+  std::ostringstream fout;
   for (auto& kv : sessions_) {
     auto& s = kv.second;
     fout << s.username << "," << s.token << "," << (long long)s.create_time << "," << s.role << "\n";
   }
-  return true;
+  return storage_->WriteTextFile(sessions_path_, fout.str());
 }
 
 TokenState AuthManager::CheckToken(const string& token, SessionInfo* out_session) {

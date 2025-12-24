@@ -7,6 +7,8 @@
 #include <vector>
 #include <ctime>
 #include <functional>  
+
+class Storage;
 enum class TokenState {
   OK = 0,
   NOT_FOUND = 1,
@@ -29,7 +31,7 @@ struct SessionInfo {
 
 class AuthManager {
 public:
-  explicit AuthManager(std::string root_dir, int token_ttl_sec = 3600);
+  AuthManager(std::string root_dir, Storage* storage, int token_ttl_sec = 3600);
 
   // Init/load from disk if exists, else create default users in memory and persist
   bool Init();
@@ -79,6 +81,7 @@ private:
   std::string users_path_;
   std::string sessions_path_;
   int ttl_sec_;
+  Storage* storage_;
 
   std::mutex mu_;
   std::unordered_map<std::string, UserInfo> users_;      // username -> user
